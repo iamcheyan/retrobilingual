@@ -407,10 +407,16 @@ int main(int argc, char** argv) {
     assert(rb_test_visual_filter() == (initial_filter + 1) % RB_FILTER_COUNT);
     assert(strlen(rb_test_toast()) > 0);
 
-    /* AUTO SAVE is the sixth menu item and persists its interval. */
+    /* AUTO SAVE is the sixth menu item and persists its interval/mode. */
     keys = (1u << 7); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    /* Press RIGHT once: index 1 is ON MAP */
     keys = (1u << 4); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
-    assert(rb_test_autosave_interval() == 1); /* 1 minute */
+    assert(rb_test_autosave_interval() == 1); /* ON MAP */
+
+    /* Press RIGHT again: index 2 is 1 MIN */
+    keys = (1u << 4); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    assert(rb_test_autosave_interval() == 2); /* 1 MIN */
+
     const char* autosave_dir = getenv("RETROBILINGUAL_DIR");
     assert(autosave_dir != NULL);
     char config_path[512];
@@ -420,7 +426,7 @@ int main(int argc, char** argv) {
     char config_text[1024] = {0};
     size_t config_size = fread(config_text, 1, sizeof(config_text) - 1, config);
     fclose(config);
-    assert(config_size > 0 && strstr(config_text, "autosave_interval=1") != NULL);
+    assert(config_size > 0 && strstr(config_text, "autosave_interval=2") != NULL);
     char autosave_path[512];
     snprintf(autosave_path, sizeof(autosave_path), "%s/retrobilingual-autosave.state", autosave_dir);
     unlink(autosave_path);
@@ -431,7 +437,58 @@ int main(int argc, char** argv) {
     rb_test_autosave_tick_at(&core, 60000);
     assert(access(autosave_path, R_OK) == 0);
     assert(strstr(rb_test_toast(), "AUTO SAVED") != NULL);
-    /* Disable again; the selected manual slot remains available. */
+
+    /* Test ON MAP autosave triggering on area change */
+    /* Step LEFT to return to ON MAP (index 1) */
+    keys = (1u << 5); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    assert(rb_test_autosave_interval() == 1); /* ON MAP */
+    unlink(autosave_path);
+    /* In mock EWRAM (gba.memory.wram): 0x33A90 is area, 0x33A91 is location */
+    uint8_t* mock_ewram = (uint8_t*)gba.memory.wram;
+    mock_ewram[0x33A90] = 1;
+    mock_ewram[0x33A91] = 2; /* initial area */
+    rb_test_autosave_start_at(100000);
+    rb_test_autosave_tick_at(&core, 100000); /* initializes sLastAreaId */
+    assert(access(autosave_path, F_OK) != 0);
+    /* Change location to 3 at time +6000ms */
+    mock_ewram[0x33A91] = 3;
+    rb_test_autosave_tick_at(&core, 106000);
+    assert(access(autosave_path, R_OK) == 0);
+    assert(strstr(rb_test_toast(), "AUTO SAVED (MAP)") != NULL);
+
+    /* Test Slot 5 (AUTO) in menu */
+    /* Move cursor up to QUICK SAVE (index 0) */
+    keys = (1u << 6); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    keys = (1u << 6); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    keys = (1u << 6); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    keys = (1u << 6); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    keys = (1u << 6); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    /* Cycle slot until slot 5 (AUTO) */
+    while (rb_test_slot() != 5) {
+        keys = (1u << 4); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    }
+    assert(rb_test_slot() == 5);
+    /* Press A to attempt save to AUTO: should be rejected */
+    keys = (1u << 0); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    assert(strstr(rb_test_toast(), "AUTO SLOT IS READ-ONLY") != NULL);
+    /* Move to QUICK LOAD (index 1) and press A to load AUTO */
+    keys = (1u << 7); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    keys = (1u << 0); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    assert(strstr(rb_test_toast(), "LOADED AUTOSAVE") != NULL);
+    assert(rb_test_state() == RB_STATE_GAME);
+
+    /* Reopen menu to reset settings */
+    y_down = 1; retrobilingual_process_input(&core, &keys, input_cb); y_down = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    assert(rb_test_state() == RB_STATE_MENU);
+
+    /* Return to Slot 1 (index 0) */
+    keys = (1u << 4); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    assert(rb_test_slot() == 0);
+
+    /* Move to cursor 5 and disable autosave again */
+    for (int k = 0; k < 5; k++) {
+        keys = (1u << 7); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
+    }
     keys = (1u << 5); retrobilingual_process_input(&core, &keys, input_cb); keys = 0; retrobilingual_process_input(&core, &keys, input_cb);
     assert(rb_test_autosave_interval() == 0);
     assert(rb_test_slot_has_data(1) == 1);
